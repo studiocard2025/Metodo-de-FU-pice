@@ -1,0 +1,71 @@
+versao: 1
+data: 2026-12-01
+
+registro:
+  max_campos_entrada: 10
+  campos:
+    - {id: data_entrada, tipo: data}
+    - {id: lead, tipo: texto}
+    - {id: origem, tipo: lista, valores: [Portal, Anúncio, Plantão, Indicação, Outro]}
+    - {id: empreendimento, tipo: lista, valores: [Saint Louis, Park Aurora, Monte Serrano, Park Lyra, Park Poente, Arty Park, Outro]}
+    - {id: renda_familiar, tipo: lista, valores: ["Até R$ 4 mil", "R$ 4–6 mil", "R$ 6–10 mil", "Acima de R$ 10 mil", "Não informada"]}
+    - {id: min_ate_1o_contato, tipo: inteiro}
+    - {id: toques_ate_1a_resposta, tipo: inteiro}
+    - {id: proximo_passo_agendado, tipo: lista, valores: [S, N]}
+    - {id: objecao_principal, tipo: lista, valores: [Preço, Vou pensar, Renda/financiamento, Localização, Concorrente, Não revelada, Nenhuma]}
+    - {id: etapa_atingida, tipo: lista, valores: [Sem resposta, Resposta, Qualificação, Visita, Proposta, Venda, Desqualificado]}
+  desqualificado_conta_como_nivel: 2
+
+primeiro_contato:
+  meta_minutos: 5
+  faixas_minutos: {"< 5 min": [0, 5], "5–60 min": [5, 60], "1–24 h": [60, 1440], "> 24 h": [1440, null]}
+
+cadencia:
+  horario_fechado_opcoes: ["10:00", "15:00"]
+  sem_mensagem_apos: "20:00"
+  grupo_A_toques_etapa1: [T1, T2, T3, T4, T5, T6, T7]
+  grupo_B_toques_etapa1: [T1, T2, T4]
+  dias_etapa1: {T1: 0, T2: 0, T3: 0, T4: 1, T5: 3, T6: 5, T7: 7}
+  proposta_toques_dias: [1, 3, 5, 10]
+  proposta_prazo_max_dias_apos_visita: 7
+  nutricao_intervalo_dias: 30
+
+teste:
+  atribuicao: linha_par_A_impar_B
+  leitura_direcao_leads: 50
+  decisao_leads: [100, 150]
+  minimo_por_grupo: 20
+  h1_razao_sustenta: 1.5
+  h1_razao_rejeita: 1.0
+  h2_razao_velocidade: 2.0
+  h3_razao_sustenta: 1.5
+  h3_minimo_mensagens_por_classe: 20
+  registros_completos_minimo: 0.90
+  pedidos_parar_maximo: 0.10
+
+cvpa:
+  score_classes: {Cobrança: [0, 1], Parcial: [2, 2], CVPA: [3, 4]}
+
+recomendacao_modo:   # avaliado em ordem
+  - {se: "etapa == Venda", modo: "Pós-venda: pedir indicação"}
+  - {se: "etapa == Desqualificado", modo: Reativação}
+  - {se: "etapa == Sem resposta and dias_desde_entrada > 14", modo: Reativação}
+  - {se: "etapa == Sem resposta", modo: Retomada}
+  - {se: "objecao == Concorrente", modo: Consultivo}
+  - {se: "objecao in [Preço, Vou pensar, Renda/financiamento, Localização]", modo: Destravamento}
+  - {se: "etapa == Resposta or objecao == Não revelada", modo: Investigativo}
+  - {se: "senão", modo: Condução}
+
+pergunta_guia:
+  Preço: "Quando você diz que está caro, está comparando com o quê?"
+  Vou pensar: "O que você gostaria que estivesse diferente para se sentir confortável em avaliar a compra?"
+  Renda/financiamento: "Qual parte do financiamento gera mais insegurança para você?"
+  Localização: "O que é indispensável para você no dia a dia: trabalho, escola ou família perto?"
+  Concorrente: "O que você está usando como principal critério para comparar as opções?"
+  Não revelada: "O que faria você se sentir seguro para avançar?"
+  Retomada: "Fiquei pensando no que você comentou sobre [ponto]. Isso ainda é prioridade ou o cenário mudou?"
+  Investigativo: "O que você está tentando resolver com a compra, e por que isso é importante agora?"
+  Consultivo: "Além da parcela, vale olhar custo total e entrada. Quer que eu coloque dois cenários lado a lado?"
+  Condução: "Pelo que conversamos, faz sentido ver pessoalmente. [dia] às 10h ou às 15h?"
+  Reativação: "Faz um tempo que conversamos. Esse plano continua de pé ou suas prioridades mudaram?"
+  "Pós-venda: pedir indicação": "Quem mais você conhece que hoje paga aluguel e pensa em sair dele?"
