@@ -33,26 +33,27 @@ async function copy(text) {
   ta.remove();
 }
 
-// ---------- compactação de link (deflate + base64url) ----------
-const b64u = bytes => { let s = ''; bytes.forEach(b => { s += String.fromCharCode(b); }); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
-const unb64u = str => { const s = atob(str.replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(s, c => c.charCodeAt(0)); };
+// ---------- compactação de link ----------
+// '2' = LZ-string (funciona em qualquer navegador, inclusive iPhone antigo e navegador do WhatsApp).
+// '1' (deflate nativo) e '0' (sem compressão) continuam sendo lidos para links antigos.
+const b64u = bytes => { let s = ''; for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const unb64u = str => { const s = atob(str.replace(/-/g, '+').replace(/_/g, '/')); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
 async function pack(obj) {
-  const bytes = new TextEncoder().encode(JSON.stringify(obj));
-  if ('CompressionStream' in window) {
-    try {
-      const buf = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer();
-      return '1' + b64u(new Uint8Array(buf));
-    } catch (e) { /* cai para sem compressão */ }
-  }
-  return '0' + b64u(bytes);
+  const json = JSON.stringify(obj);
+  if (window.LZString) return '2' + b64u(LZString.compressToUint8Array(json));
+  return '0' + b64u(new TextEncoder().encode(json));
 }
 async function unpack(code) {
+  code = String(code).trim().replace(/[^A-Za-z0-9_-]/g, '');
   const kind = code[0]; const bytes = unb64u(code.slice(1));
   let text;
-  if (kind === '1') {
+  if (kind === '2') text = LZString.decompressFromUint8Array(bytes);
+  else if (kind === '1') {
+    if (!('DecompressionStream' in window)) throw new Error('Este navegador não abre links antigos. Peça um link novo ao gestor.');
     const buf = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
     text = new TextDecoder().decode(buf);
   } else text = new TextDecoder().decode(bytes);
+  if (!text) throw new Error('link incompleto');
   return JSON.parse(text);
 }
 const baseUrl = () => location.origin + location.pathname;
@@ -97,7 +98,8 @@ function nameInfo(raw) {
   if (/[\d@_]/.test(s)) return bad('dígito');
   if (NAO_NOME.test(s.normalize('NFD').replace(/[̀-ͯ]/g, '')) || NAO_NOME.test(s)) return bad('palavra');
   const tokens = s.split(' ');
-  const first = tokens[0].replace(/[^\p{L}'-]/gu, '');
+  let first = tokens[0].replace(/[^\p{L}'-]/gu, '');
+  if (first.length < 2 && tokens[1]) first = tokens[1].replace(/[^\p{L}'-]/gu, ''); // "A Anelise" → Anelise
   if (first.length < 2) return bad('curto');
   if (tokens.length === 1 && s === s.toLowerCase() && s.length >= 11) return bad('apelido');
   if (/(\p{L})\1\1/iu.test(s)) return bad('repetido');
@@ -385,32 +387,42 @@ function loadSheetJs() {
   }));
 }
 async function readFile(file) {
-  if (/\.(csv|txt|tsv)$/i.test(file.name)) return parseText(await file.text());
+  const buf = new Uint8Array(await file.arrayBuffer());
+  // Planilha de verdade (xlsx = zip "PK", xls = OLE "D0 CF"); o resto é texto (CSV/TSV), mesmo sem extensão.
+  const isZip = buf[0] === 0x50 && buf[1] === 0x4B;
+  const isOle = buf[0] === 0xD0 && buf[1] === 0xCF;
+  if (!isZip && !isOle) {
+    let txt = new TextDecoder('utf-8').decode(buf);
+    if (txt.includes('\uFFFD')) txt = new TextDecoder('windows-1252').decode(buf); // CSV salvo pelo Excel em ANSI
+    return parseText(txt);
+  }
   await loadSheetJs();
-  const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+  const wb = XLSX.read(buf, { type: 'array' });
   const ws = wb.Sheets[wb.SheetNames[0]];
   return XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' })
-    .map(r => r.map(v => typeof v === 'number' ? (Number.isInteger(v) ? String(v) : String(v)) : String(v ?? '').trim()));
+    .map(r => r.map(v => typeof v === 'number' ? String(v) : String(v ?? '').trim()));
 }
 function parseText(txt) {
-  const lines = txt.replace(/\r/g, '').split('\n').filter(l => l.trim());
+  const lines = String(txt).replace(/^\uFEFF/, '').replace(/\r/g, '').split('\n').filter(l => l.trim());
   if (!lines.length) return [];
-  const sep = lines[0].includes('\t') ? '\t' : (lines[0].split(';').length > lines[0].split(',').length ? ';' : ',');
+  const h = lines[0].replace(/"[^"]*"/g, '');
+  const cnt = ch => h.split(ch).length - 1;
+  const sep = [['\t', cnt('\t')], [';', cnt(';')], [',', cnt(',')]].sort((a, b) => b[1] - a[1])[0][0];
   return lines.map(l => {
     const out = []; let cur = '', q = false;
     for (let k = 0; k < l.length; k++) {
       const ch = l[k];
       if (ch === '"') { if (q && l[k + 1] === '"') { cur += '"'; k++; } else q = !q; }
-      else if (ch === sep && !q) { out.push(cur.trim()); cur = ''; } else cur += ch;
+      else if (ch === sep && !q) { out.push(cur.replace(/\s+/g, ' ').trim()); cur = ''; } else cur += ch;
     }
-    out.push(cur.trim()); return out;
+    out.push(cur.replace(/\s+/g, ' ').trim()); return out;
   });
 }
 function detect(rows) {
   rows = rows.filter(r => r.some(c => String(c).trim()));
   const first = rows[0] || [];
   const headerLike = first.some(c => /[a-zà-ú]{3,}/i.test(c) && !/\d{6,}/.test(c)) && first.some(c => /(nome|tel|fone|cel|whats|cliente|lead|phone|contato|id)/i.test(c));
-  const head = headerLike ? first.map((c, k) => String(c) || `Coluna ${k + 1}`) : first.map((c, k) => `Coluna ${k + 1}`);
+  const head = headerLike ? first.map((c, k) => String(c).replace(/^\uFEFF/, '').trim() || `Coluna ${k + 1}`) : first.map((c, k) => `Coluna ${k + 1}`);
   const body = headerLike ? rows.slice(1) : rows;
   const width = Math.max(head.length, ...body.map(r => r.length));
   while (head.length < width) head.push(`Coluna ${head.length + 1}`);
@@ -442,16 +454,22 @@ function viewNew() {
     <p class="muted small">Use para base antiga e reativação. Lead novo continua com o Avante.</p>
     <div class="panel">
       <label for="ln">Nome do lote</label><input id="ln" value="Lista ${pad(hoje.getDate())}/${pad(hoje.getMonth() + 1)}">
-      <div style="margin-top:10px"><label for="file">Planilha (.xlsx, .xls ou .csv)</label><input id="file" type="file" accept=".xlsx,.xls,.csv,.txt,.tsv"></div>
+      <div style="margin-top:10px"><label for="file">Planilha (.xlsx, .xls ou .csv)</label><input id="file" type="file" accept=".xlsx,.xls,.csv,.txt,.tsv,text/csv,text/plain,text/comma-separated-values,application/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"><div id="fileInfo" class="small muted" style="margin-top:4px"></div></div>
       <div style="margin-top:10px"><label for="paste">ou cole aqui (copiado do Excel/Sheets, com cabeçalho)</label><textarea id="paste" placeholder="Nome&#9;Telefone&#9;ID"></textarea></div>
       <div class="row" style="margin-top:8px"><button class="btn" id="readPaste">Ler colado</button></div>
     </div>
     <div id="mapping"></div>`;
   $('#file').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
-    try { draft = detect(await readFile(f)); drawMapping(); } catch (err) { toast(err.message || 'Não consegui ler a planilha'); }
+    $('#fileInfo').textContent = 'Lendo ' + f.name + '…';
+    try {
+      draft = detect(await readFile(f));
+      $('#fileInfo').textContent = `${f.name}: ${draft.body.length} linhas, colunas ${draft.head.join(', ')}`;
+      drawMapping();
+      $('#mapping').scrollIntoView({ behavior: 'smooth' });
+    } catch (err) { $('#fileInfo').innerHTML = `<span class="status bad">Não consegui ler ${esc(f.name)}: ${esc(err.message || err)}. Tente colar as colunas no campo abaixo.</span>`; }
   };
-  $('#readPaste').onclick = () => { draft = detect(parseText($('#paste').value)); drawMapping(); };
+  $('#readPaste').onclick = () => { draft = detect(parseText($('#paste').value)); drawMapping(); $('#mapping').scrollIntoView({ behavior: 'smooth' }); };
   if (draft) drawMapping();
 }
 
@@ -744,7 +762,7 @@ async function route() {
       return viewResults();
     }
   } catch (e) {
-    $('#app').innerHTML = `<div class="panel"><b>Link incompleto ou corrompido.</b><p class="muted">Peça para reenviar usando “Copiar link”. Às vezes o WhatsApp corta links muito longos.</p></div>`;
+    $('#app').innerHTML = `<div class="panel"><b>Não consegui abrir este link.</b><p class="muted">Motivo: ${esc(e && e.message || e)}. Peça para o gestor reenviar usando “Copiar link”: às vezes o WhatsApp corta links longos.</p></div>`;
     return;
   }
   if (h.startsWith('c/')) return viewBroker(h.slice(2));
@@ -753,6 +771,8 @@ async function route() {
   if (h === 'g/res') return viewResults();
   return viewHome();
 }
+window.addEventListener('error', e => toast('Erro: ' + (e.message || 'desconhecido')));
+window.addEventListener('unhandledrejection', e => toast('Erro: ' + ((e.reason && e.reason.message) || e.reason)));
 window.addEventListener('hashchange', route);
 $('#home').addEventListener('click', e => { e.preventDefault(); location.hash = ''; });
 route();
