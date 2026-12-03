@@ -16,6 +16,7 @@ como hipóteses que podem ser derrubadas por dados.
 | `planilha/` | Gerador da planilha (`build_planilha.py`) e modelo vazio `.xlsx` |
 | `aprendizados/` | Leituras de lotes de conversas, anonimizadas |
 | `rotina/` | Como funciona a análise diária |
+| `discador/` | App web: gestor sobe planilha, distribui listas de ligação por corretor e mede resultados |
 
 ## Hipóteses em teste
 
