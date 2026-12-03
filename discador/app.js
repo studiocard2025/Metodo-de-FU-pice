@@ -494,7 +494,8 @@ function drawMapping() {
     <div id="preview"></div>
     <h2>Distribuição</h2>
     <div class="panel">
-      ${team.length ? team.map((r, k) => `<label class="check"><input type="checkbox" data-b="${k}" checked> ${esc(r.nome)}${r.w ? '' : ' <span class="muted small">(sem WhatsApp cadastrado)</span>'}</label>`).join('') : '<p class="muted">Cadastre os corretores em <a href="#g">Equipe</a>.</p>'}
+      ${team.length ? team.map((r, k) => `<label class="check"><input type="checkbox" data-b="${k}" checked> ${esc(r.nome)}${r.w ? '' : ' <span class="muted small">(sem WhatsApp cadastrado)</span>'}</label>`).join('') : `<div class="banner" style="margin-top:0">Nenhum corretor cadastrado em <a href="#g">Equipe</a>. Vou gerar uma lista só para você. Para dividir com a equipe, cadastre os corretores e volte aqui.</div>
+      <label for="solo" style="margin-top:10px">Seu nome na abertura (“Aqui é ___ da ${esc(c.empresa)}”)</label><input id="solo" value="${esc(c.gestor || 'Julio')}">`}
       <div class="grid2" style="margin-top:10px">
         <div><label for="max">Máx. de ligações por lead</label><input id="max" type="number" min="1" max="7" value="${c.max}"></div>
         <div><label for="dias">Em quantos dias</label><input id="dias" type="number" min="1" max="14" value="${c.dias}"></div>
@@ -512,7 +513,7 @@ function drawMapping() {
         <label for="tBm" style="margin-top:8px">B · WhatsApp/SMS</label><textarea id="tBm">${esc(t.B.m)}</textarea>
       </div>
     </div>
-    <div class="row" style="margin-top:14px"><button class="btn primary" id="gen" ${team.length ? '' : 'disabled'}>Gerar listas</button></div>
+    <div class="row" style="margin-top:14px"><button class="btn primary" id="gen">Gerar listas</button></div>
     <div id="out"></div>`;
   const excl = () => new Set($('#excl').value.split(/\n+/).map(x => normPhone(x, (cfg().area || '51').split(/[,; ]+/))).filter(p => p.ok).map(p => p.num));
   const preview = () => {
@@ -529,19 +530,31 @@ function drawMapping() {
   $('#excl').oninput = preview;
   $('#ab').onchange = e => { $('#bBox').hidden = !e.target.checked; };
   preview();
-  $('#gen').onclick = () => generate();
+  $('#gen').onclick = async () => {
+    const b = $('#gen'); b.disabled = true; b.textContent = 'Gerando…';
+    try { await generate(); }
+    catch (e) { showErr('Erro ao gerar: ' + (e && e.message || e) + '. Me mande print desta tela.'); }
+    finally { b.disabled = false; b.textContent = 'Gerar listas'; }
+  };
 }
 
 async function generate() {
   const c = cfg();
   c.t = { A: { l: $('#tAl').value.trim(), m: $('#tAm').value.trim() }, B: { l: $('#tBl').value.trim(), m: $('#tBm').value.trim() } };
+  c.area = String(c.area || '51'); c.cv = String(c.cv || ''); c.gestor = String(c.gestor || ''); c.empresa = String(c.empresa || 'Ápice');
   c.max = Math.max(1, +$('#max').value || 3); c.dias = Math.max(1, +$('#dias').value || 2);
   saveCfg(c);
-  const team = c.corretores.filter(r => r.nome.trim()).filter((r, k) => { const cb = document.querySelector(`[data-b="${k}"]`); return cb && cb.checked; });
-  if (!team.length) { toast('Marque pelo menos um corretor'); return; }
+  const all = c.corretores.filter(r => (r.nome || '').trim());
+  let team = all.filter((r, k) => { const cb = document.querySelector(`[data-b="${k}"]`); return cb && cb.checked; });
+  if (!all.length) {
+    const solo = ($('#solo') && $('#solo').value.trim()) || '';
+    if (!solo) return showErr('Escreva seu nome no campo acima para a abertura.');
+    team = [{ nome: solo, w: c.gw }];
+  }
+  if (!team.length) return showErr('Marque pelo menos um corretor na Distribuição.');
   const exclSet = new Set($('#excl').value.split(/\n+/).map(x => normPhone(x, c.area.split(/[,; ]+/))).filter(p => p.ok).map(p => p.num));
   const { ok } = buildLeads(c, exclSet);
-  if (!ok.length) { toast('Nenhum lead válido'); return; }
+  if (!ok.length) return showErr('Nenhum lead válido. Confira se as colunas Nome e Telefone estão certas lá em cima.');
   const leads = ok.slice();
   if ($('#shuffle').checked) for (let k = leads.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [leads[k], leads[j]] = [leads[j], leads[k]]; }
   const ab = $('#ab').checked;
@@ -563,6 +576,11 @@ async function generate() {
   const lotes = store.get('dc:lotes', {}); lotes[loteId] = lote; store.set('dc:lotes', lotes);
   drawLinks(lote, $('#out'));
   $('#out').scrollIntoView({ behavior: 'smooth' });
+}
+
+function showErr(msg) {
+  const out = $('#out'); out.innerHTML = `<div class="banner">${esc(msg)}</div>`;
+  out.scrollIntoView({ behavior: 'smooth', block: 'center' }); toast(msg);
 }
 
 function drawLinks(lote, el) {
